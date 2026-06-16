@@ -1,0 +1,99 @@
+#cloud-config
+# Cloud-init za ${role} čvor (Rocky Linux 9).
+# Zadaci: Moodle preduvjeti, montiranje data diska, (Moodle) montiranje Blob/Files,
+# te (Moodle) puna instalacija aplikacije s lokalnom bazom.
+package_update: true
+packages:
+  - httpd
+  - php
+  - php-mysqlnd
+  - php-xml
+  - php-mbstring
+  - php-gd
+  - php-intl
+  - php-zip
+  - php-soap
+  - php-cli
+  - mariadb
+  - mariadb-server
+  - cifs-utils
+  - nfs-utils
+  - wget
+  - tar
+
+write_files:
+  - path: /etc/profile.d/techsprint.sh
+    permissions: "0644"
+    content: |
+      export TECHSPRINT_ROLE="${role}"
+
+runcmd:
+  # --- data disk: prepoznaj uređaj po Azure LUN-u, formatiraj i montiraj ---
+  - DEV=$(readlink -f /dev/disk/azure/scsi1/lun${data_disk_lun})
+  - mkfs.xfs -f "$DEV"
+  - mkdir -p ${data_mount}
+  - mount "$DEV" ${data_mount}
+  - echo "$DEV ${data_mount} xfs defaults,nofail 0 2" >> /etc/fstab
+  # --- web posluzitelj ---
+  - systemctl enable --now httpd
+%{ if mount_storage ~}
+  # --- objektna pohrana (Blob) preko blobfuse2 + Managed Identity (bez tajni) ---
+  - rpm --import https://packages.microsoft.com/keys/microsoft.asc
+  - dnf install -y https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.rpm
+  - dnf install -y blobfuse2 azure-cli
+  - mkdir -p /mnt/moodle-blob
+  - |
+    cat >/etc/blobfuse2.yaml <<EOF
+    allow-other: true
+    azstorage:
+      type: block
+      account-name: ${blob_account}
+      container: ${blob_container}
+      mode: msi
+    EOF
+  - blobfuse2 mount /mnt/moodle-blob --config-file=/etc/blobfuse2.yaml
+  # --- datotecna pohrana (Files) preko SMB; kljuc se dohvaca putem MSI (bez tajni u kodu) ---
+  - az login --identity
+  - mkdir -p /etc/smbcredentials /mnt/moodle-backups
+  - |
+    KEY=$(az storage account keys list --account-name ${blob_account} --query "[0].value" -o tsv)
+    printf 'username=%s\npassword=%s\n' "${blob_account}" "$KEY" > /etc/smbcredentials/${blob_account}.cred
+  - chmod 600 /etc/smbcredentials/${blob_account}.cred
+  - echo "//${blob_account}.file.core.windows.net/${file_share} /mnt/moodle-backups cifs credentials=/etc/smbcredentials/${blob_account}.cred,serverino,nofail 0 0" >> /etc/fstab
+  - mount /mnt/moodle-backups
+%{ endif ~}
+%{ if install_moodle ~}
+  # --- baza podataka (MariaDB) s lozinkom generiranom NA cvoru (bez tajni u Terraformu) ---
+  - systemctl enable --now mariadb
+  - DBPASS=$(openssl rand -base64 18)
+  - mysql -e "CREATE DATABASE IF NOT EXISTS moodle DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+  - mysql -e "CREATE USER IF NOT EXISTS 'moodle'@'localhost' IDENTIFIED BY '$DBPASS';"
+  - mysql -e "GRANT ALL PRIVILEGES ON moodle.* TO 'moodle'@'localhost'; FLUSH PRIVILEGES;"
+  # --- preuzimanje i raspakiravanje Moodlea ---
+  - wget -q -O /tmp/moodle.tgz ${moodle_url}
+  - tar xzf /tmp/moodle.tgz -C /var/www/html
+  - mkdir -p ${data_mount}/moodledata
+  - chown -R apache:apache /var/www/html/moodle ${data_mount}/moodledata
+  # --- config.php (lozinka se umece iz $DBPASS preko sed-a) ---
+  - |
+    cat >/var/www/html/moodle/config.php <<'PHPEOF'
+    <?php
+    unset($CFG); global $CFG; $CFG = new stdClass();
+    $CFG->dbtype    = 'mariadb';
+    $CFG->dblibrary = 'native';
+    $CFG->dbhost    = 'localhost';
+    $CFG->dbname    = 'moodle';
+    $CFG->dbuser    = 'moodle';
+    $CFG->dbpass    = '__DBPASS__';
+    $CFG->prefix    = 'mdl_';
+    $CFG->wwwroot   = 'http://localhost/moodle';
+    $CFG->dataroot  = '__DATAROOT__';
+    $CFG->admin     = 'admin';
+    $CFG->directorypermissions = 02777;
+    require_once(__DIR__ . '/lib/setup.php');
+    PHPEOF
+  - sed -i "s|__DBPASS__|$DBPASS|; s|__DATAROOT__|${data_mount}/moodledata|" /var/www/html/moodle/config.php
+  # --- neinteraktivna instalacija baze Moodlea ---
+  - php /var/www/html/moodle/admin/cli/install_database.php --agree-license --fullname="TechSprint Moodle" --shortname="moodle" --adminpass="Admin#2026!" --adminemail="admin@techsprint.local" || true
+  - systemctl restart httpd
+%{ endif ~}

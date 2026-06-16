@@ -1,0 +1,27 @@
+# =============================================================================
+# .trivyignore — registar svjesno prihvaćenih nalaza (risk acceptance)
+# Svaki unos ima obrazloženje zašto je nalaz prihvatljiv u ovom dizajnu.
+# =============================================================================
+
+# AZU-0068: NIC nije izravno vezan na NSG.
+# Obrazloženje: NSG se primjenjuje na razini SUBNETA (preporučena praksa), uz
+# dodatno grupiranje Moodle instanci preko ASG-a. Trivy ne prepoznaje
+# subnet-level asocijaciju, pa je nalaz lažno pozitivan u ovom kontekstu.
+AVD-AZU-0068
+
+# AZU-0075: IP forwarding na jump hostu.
+# Obrazloženje: NUŽAN je jer jump host služi kao egress NAT za izolirane spoke
+# mreže; tako programerski VM-ovi nemaju vlastiti javni IP.
+AVD-AZU-0075
+
+# OPNSTK-0003: Security grupa dopušta ingress s raspona adresa (bastion SSH).
+# Obrazloženje: pravilo dopušta SSH na jump host SAMO s administratorskog raspona
+# (var.admin_ssh_source, npr. 203.0.113.0/24) - NIJE 0.0.0.0/0. Bastion po prirodi
+# mora primati SSH s administratorovog javnog IP-a; raspon se sužava u produkciji.
+AVD-OPNSTK-0003
+
+# AZU-0076: Javni IP na NIC-u.
+# Obrazloženje: NAMJERAN i ograničen ISKLJUČIVO na jump host (bastion) - jedina
+# ulazna točka u okolinu (zahtjev zadatka). SSH je dodatno ograničen NSG-om na
+# administratorski izvor (var.admin_ssh_source).
+AVD-AZU-0076

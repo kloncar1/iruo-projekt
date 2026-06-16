@@ -1,0 +1,40 @@
+# ---- Terraform ----
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+# tfvars mogu sadržavati tajne -> ne commitamo, osim primjera
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+# Lock datoteku ZADRŽAVAMO u gitu (reproducibilnost), zato je NE ignoriramo:
+# .terraform.lock.hcl  -> commitati
+
+# ---- Izlazi alata (regenerabilno) ----
+*.plan
+plan.json
+*.plan.json
+infracost*.json
+trivy*.json
+tflint*.json
+
+# ---- Privatni ključevi ----
+**/.ssh/
+*.pem
+
+# ---- Lokalne postavke alata/uređivača ----
+.vscode/
+.idea/
+
+# ---- WSL / OS smeće ----
+*:Zone.Identifier
+*.swp
+.DS_Store
+Thumbs.db

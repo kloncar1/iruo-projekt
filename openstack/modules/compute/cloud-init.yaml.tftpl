@@ -1,0 +1,52 @@
+#cloud-config
+# Cloud-init za OpenStack instance: montira data volumen; (Moodle) instalira aplikaciju.
+package_update: true
+packages:
+  - xfsprogs
+  - nfs-utils
+  - cifs-utils
+  - wget
+  - tar
+
+runcmd:
+  # --- data volumen: pronadji, formatiraj i montiraj ---
+  - DEV=$(lsblk -dpno NAME,TYPE | awk '$2=="disk"{n=$1} END{print n}')
+  - mkfs.xfs -f "$DEV"
+  - mkdir -p /opt/moodledata
+  - mount "$DEV" /opt/moodledata
+  - echo "$DEV /opt/moodledata xfs defaults,nofail 0 2" >> /etc/fstab
+  # pripremljena tocka montiranja za Manila NFS share (export se vezuje pri deployu):
+  - mkdir -p /mnt/moodle-backups
+%{ if install_moodle ~}
+  # --- web + baza (instaliraju se samo na Moodle cvorovima) ---
+  - dnf install -y httpd php php-mysqlnd php-xml php-mbstring php-gd php-intl php-zip php-soap php-cli mariadb mariadb-server
+  - systemctl enable --now httpd mariadb
+  - DBPASS=$(openssl rand -base64 18)
+  - mysql -e "CREATE DATABASE IF NOT EXISTS moodle DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+  - mysql -e "CREATE USER IF NOT EXISTS 'moodle'@'localhost' IDENTIFIED BY '$DBPASS';"
+  - mysql -e "GRANT ALL PRIVILEGES ON moodle.* TO 'moodle'@'localhost'; FLUSH PRIVILEGES;"
+  - wget -q -O /tmp/moodle.tgz ${moodle_url}
+  - tar xzf /tmp/moodle.tgz -C /var/www/html
+  - mkdir -p /opt/moodledata/moodledata
+  - chown -R apache:apache /var/www/html/moodle /opt/moodledata/moodledata
+  - |
+    cat >/var/www/html/moodle/config.php <<'PHPEOF'
+    <?php
+    unset($CFG); global $CFG; $CFG = new stdClass();
+    $CFG->dbtype    = 'mariadb';
+    $CFG->dblibrary = 'native';
+    $CFG->dbhost    = 'localhost';
+    $CFG->dbname    = 'moodle';
+    $CFG->dbuser    = 'moodle';
+    $CFG->dbpass    = '__DBPASS__';
+    $CFG->prefix    = 'mdl_';
+    $CFG->wwwroot   = 'http://localhost/moodle';
+    $CFG->dataroot  = '/opt/moodledata/moodledata';
+    $CFG->admin     = 'admin';
+    $CFG->directorypermissions = 02777;
+    require_once(__DIR__ . '/lib/setup.php');
+    PHPEOF
+  - sed -i "s|__DBPASS__|$DBPASS|" /var/www/html/moodle/config.php
+  - php /var/www/html/moodle/admin/cli/install_database.php --agree-license --fullname="TechSprint Moodle" --shortname="moodle" --adminpass="Admin#2026!" --adminemail="admin@techsprint.local" || true
+  - systemctl restart httpd
+%{ endif ~}
